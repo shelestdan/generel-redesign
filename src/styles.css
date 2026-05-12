@@ -253,9 +253,10 @@ img {
 }
 
 .arrow-button {
-  display: inline-flex;
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr) 52px;
   align-items: stretch;
-  justify-content: center;
+  justify-content: stretch;
   min-height: 56px;
   border: 1px solid transparent;
   border-radius: 1px;
@@ -265,9 +266,11 @@ img {
   font-weight: 850;
 }
 
-.arrow-button span:first-child {
-  display: inline-flex;
+.arrow-button__label {
+  min-width: 0;
+  display: flex;
   align-items: center;
+  justify-content: center;
   padding: 0 28px;
 }
 
