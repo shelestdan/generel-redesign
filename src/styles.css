@@ -529,6 +529,15 @@ img {
   max-width: 520px;
 }
 
+.spam-field {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+
 .smart-search {
   margin-top: 24px;
   border: 1px solid var(--line-soft);

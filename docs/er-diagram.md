@@ -17,6 +17,12 @@ erDiagram
     text package_id
     text package_name
     integer estimated_price_rub
+    text client_ip_hash
+    text user_agent_hash
+    integer spam_score
+    text spam_flags
+    text honeypot_value
+    integer accepted_at_ms
     text status
     text source
     text created_at

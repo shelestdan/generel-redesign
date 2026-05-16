@@ -198,25 +198,70 @@ const normalizeSearch = (value: string) =>
     .replace(/[^a-zа-я0-9]+/g, ' ')
     .trim();
 
-export const searchCarCatalog = (query: string, limit = 6) => {
+export const parseYearRange = (years: string) => {
+  const [from, to] = years.split('-').map((year) => Number(year));
+
+  return {
+    from: Number.isFinite(from) ? from : 0,
+    to: Number.isFinite(to) ? to : 9999,
+  };
+};
+
+export const isYearInCarRange = (car: CatalogCar, year: number) => {
+  const range = parseYearRange(car.years);
+
+  return year >= range.from && year <= range.to;
+};
+
+const normalizeCarYear = (year?: string) => {
+  const parsed = Number((year || '').replace(/\D/g, ''));
+
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+};
+
+export const searchCarCatalog = (query: string, limit = 6, year?: string) => {
   const normalized = normalizeSearch(query);
 
   if (!normalized) {
     return [];
   }
 
-  const terms = normalized.split(' ').filter(Boolean);
+  const terms = [...new Set(normalized.split(' ').filter(Boolean))];
+  const requestedYear = normalizeCarYear(year);
 
   return carCatalog
     .map((car) => {
+      const aliases = (car.aliases || []).map(normalizeSearch);
+      const brand = normalizeSearch(car.brand);
+      const model = normalizeSearch(car.model);
       const haystack = normalizeSearch(
         [car.brand, car.model, car.years, car.category, ...(car.aliases || [])].join(' '),
       );
       const fullTitle = normalizeSearch(`${car.brand} ${car.model}`);
+      const words = haystack.split(' ');
+      const termScore = terms.reduce((sum, term) => {
+        if (fullTitle === term || aliases.includes(term)) {
+          return sum + 14;
+        }
+
+        if (brand.startsWith(term) || model.startsWith(term)) {
+          return sum + 9;
+        }
+
+        if (words.some((word) => word.startsWith(term))) {
+          return sum + 5;
+        }
+
+        return haystack.includes(term) ? sum + 2 : sum;
+      }, 0);
+      const yearScore = requestedYear && isYearInCarRange(car, requestedYear) ? 6 : 0;
       const score =
+        (fullTitle === normalized ? 24 : 0) +
         (fullTitle.startsWith(normalized) ? 12 : 0) +
+        (aliases.some((alias) => alias.startsWith(normalized)) ? 10 : 0) +
         (haystack.includes(normalized) ? 8 : 0) +
-        terms.filter((term) => haystack.includes(term)).length * 3;
+        termScore +
+        yearScore;
 
       return { car, score };
     })

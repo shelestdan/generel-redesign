@@ -11,7 +11,7 @@
     "preview": "node scripts/dev-server.mjs --no-build --port 4173",
     "test": "vitest run",
     "lint": "eslint .",
-    "migrate": "rm -f data/demo.sqlite && mkdir -p data && sqlite3 data/demo.sqlite < migrations/001_create_quote_requests.sql && sqlite3 data/demo.sqlite < migrations/002_seed_demo_data.sql",
+    "migrate": "rm -f data/demo.sqlite && mkdir -p data && sqlite3 data/demo.sqlite < migrations/001_create_quote_requests.sql && sqlite3 data/demo.sqlite < migrations/003_add_antispam_fields.sql && sqlite3 data/demo.sqlite < migrations/002_seed_demo_data.sql",
     "verify": "npm run lint && npm run test && npm run build && npm run migrate"
   },
   "dependencies": {

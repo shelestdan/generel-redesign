@@ -3,6 +3,7 @@ import {
   type CatalogCar,
   glassOptions,
   installOptions,
+  isYearInCarRange,
   priceRows,
   searchCarCatalog,
 } from '../data/siteData';
@@ -36,6 +37,46 @@ const defaultZones: Record<GlassZoneId, ZoneChoice> = {
 };
 
 const formatRub = (value: number) => `${value.toLocaleString('ru-RU').replace(/\u00a0/g, ' ')} ₽`;
+const minCarYear = 1980;
+const maxCarYear = new Date().getFullYear();
+const spamGuardKey = `${import.meta.env.VITE_LEAD_STORAGE_KEY || 'generel_quote_requests'}_anti_spam`;
+const spamWindowMs = 10 * 60 * 1000;
+const duplicateWindowMs = 10 * 60 * 1000;
+const maxLeadsPerWindow = 3;
+
+const installAddonPrices: Record<string, number> = {
+  Лента: priceRows.find((row) => row.id === 'tape')?.priceValue || 150,
+  Магниты: priceRows.find((row) => row.id === 'magnets')?.priceValue || 1000,
+  'Водный раствор': 0,
+};
+
+const getInstallAddonPrice = (install: string) => installAddonPrices[install] || 0;
+
+const getInstallOptionLabel = (install: string) => {
+  const price = getInstallAddonPrice(install);
+
+  return price > 0 ? `${install} + ${formatRub(price)}` : `${install} + 0 ₽`;
+};
+
+const sanitizeCarYear = (value: string) => value.replace(/\D/g, '').slice(0, 4);
+
+const getYearValidationError = (year: string, selectedCar?: CatalogCar) => {
+  if (!/^\d{4}$/.test(year)) {
+    return 'Введите год выпуска четырьмя цифрами.';
+  }
+
+  const numericYear = Number(year);
+
+  if (numericYear < minCarYear || numericYear > maxCarYear) {
+    return `Год выпуска должен быть от ${minCarYear} до ${maxCarYear}.`;
+  }
+
+  if (selectedCar && !isYearInCarRange(selectedCar, numericYear)) {
+    return `Для ${selectedCar.brand} ${selectedCar.model} укажите год из диапазона ${selectedCar.years}.`;
+  }
+
+  return '';
+};
 
 const normalizeRuPhoneDigits = (value: string) => {
   const digits = value.replace(/\D/g, '');
@@ -99,6 +140,33 @@ const formatRuPhone = (value: string) => {
 
 const isValidRuPhone = (value: string) => /^7\d{10}$/.test(normalizeRuPhoneDigits(value));
 
+type SpamGuardRecord = {
+  phoneDigits: string;
+  createdAt: number;
+  interactionCount: number;
+};
+
+const readSpamGuard = () => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(spamGuardKey) || '[]') as SpamGuardRecord[];
+
+    return Array.isArray(parsed)
+      ? parsed.filter((record) => record.phoneDigits && Number.isFinite(record.createdAt))
+      : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeSpamGuard = (record: SpamGuardRecord) => {
+  const now = Date.now();
+  const activeRecords = readSpamGuard().filter(
+    (item) => now - item.createdAt < spamWindowMs,
+  );
+
+  localStorage.setItem(spamGuardKey, JSON.stringify([record, ...activeRecords].slice(0, 20)));
+};
+
 export type QuoteForm = {
   brand: string;
   model: string;
@@ -107,6 +175,7 @@ export type QuoteForm = {
   selectedCarId: string;
   contactMethod: 'Телефон' | 'WhatsApp' | 'Telegram';
   phone: string;
+  website: string;
 };
 
 const emptyForm: QuoteForm = {
@@ -117,6 +186,7 @@ const emptyForm: QuoteForm = {
   selectedCarId: '',
   contactMethod: 'WhatsApp',
   phone: '',
+  website: '',
 };
 
 const storageKey = import.meta.env.VITE_LEAD_STORAGE_KEY || 'generel_quote_requests';
@@ -131,9 +201,13 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
   const quizRef = useRef<HTMLDivElement>(null);
+  const startedAtRef = useRef(Date.now());
+  const interactionCountRef = useRef(0);
 
   useEffect(() => {
     if (isOpen) {
+      startedAtRef.current = Date.now();
+      interactionCountRef.current = 0;
       quizRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }, [isOpen]);
@@ -154,17 +228,21 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
     field: Field,
     value: QuoteForm[Field],
   ) => {
+    interactionCountRef.current += 1;
     setError('');
     setForm((current) => ({
       ...current,
       [field]: value,
       selectedCarId:
-        field === 'brand' || field === 'model' || field === 'year' ? '' : current.selectedCarId,
+        field === 'brand' || field === 'model' ? '' : current.selectedCarId,
     }));
   };
 
   const carSearchQuery = `${form.brand} ${form.model}`;
-  const carMatches = useMemo(() => searchCarCatalog(carSearchQuery), [carSearchQuery]);
+  const carMatches = useMemo(
+    () => searchCarCatalog(carSearchQuery, 6, form.year),
+    [carSearchQuery, form.year],
+  );
   const selectedCar = useMemo(
     () => carMatches.find((car) => car.id === form.selectedCarId),
     [carMatches, form.selectedCarId],
@@ -180,12 +258,15 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
         ...zone,
         install: choice.install,
         packageRow,
-        price: packageRow.priceValue,
+        basePrice: packageRow.priceValue,
+        installPrice: getInstallAddonPrice(choice.install),
+        price: packageRow.priceValue + getInstallAddonPrice(choice.install),
       };
     });
   const totalPrice = zoneRows.reduce((sum, zone) => sum + zone.price, 0);
 
   const selectCar = (car: CatalogCar) => {
+    interactionCountRef.current += 1;
     setError('');
     setForm((current) => ({
       ...current,
@@ -196,6 +277,7 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
   };
 
   const toggleZone = (zoneId: GlassZoneId) => {
+    interactionCountRef.current += 1;
     setError('');
     setForm((current) => ({
       ...current,
@@ -210,6 +292,7 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
   };
 
   const updateZone = (zoneId: GlassZoneId, field: keyof ZoneChoice, value: string | boolean) => {
+    interactionCountRef.current += 1;
     setError('');
     setForm((current) => ({
       ...current,
@@ -233,7 +316,42 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
       return;
     }
 
+    if (step === 2) {
+      const yearError = getYearValidationError(form.year, selectedCar);
+
+      if (yearError) {
+        setError(yearError);
+        return;
+      }
+    }
+
     setStep((current) => Math.min(4, current + 1));
+  };
+
+  const getSpamGuardError = (phoneDigits: string) => {
+    const now = Date.now();
+    const recentRecords = readSpamGuard().filter((record) => now - record.createdAt < spamWindowMs);
+    const duplicateRecord = recentRecords.find(
+      (record) => record.phoneDigits === phoneDigits && now - record.createdAt < duplicateWindowMs,
+    );
+
+    if (form.website.trim()) {
+      return 'Проверка защиты не пройдена. Обновите страницу и заполните форму вручную.';
+    }
+
+    if (interactionCountRef.current < 4 && now - startedAtRef.current < 4000) {
+      return 'Проверка защиты не пройдена. Заполните форму вручную.';
+    }
+
+    if (duplicateRecord) {
+      return 'Заявка с этим номером уже сохранена. Повторите позже.';
+    }
+
+    if (recentRecords.length >= maxLeadsPerWindow) {
+      return 'Слишком много заявок за короткое время. Повторите через 10 минут.';
+    }
+
+    return '';
   };
 
   const submit = () => {
@@ -246,6 +364,13 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
 
     if (!isValidRuPhone(form.phone)) {
       setError('Введите российский номер в формате +7 (___) ___-__-__.');
+      return;
+    }
+
+    const spamError = getSpamGuardError(phoneDigits);
+
+    if (spamError) {
+      setError(spamError);
       return;
     }
 
@@ -264,13 +389,25 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
         glass: zone.label,
         material: zone.packageRow.name,
         install: zone.install,
+        basePrice: zone.basePrice,
+        installPrice: zone.installPrice,
         price: zone.price,
       })),
+      antiSpam: {
+        guard: 'client-honeypot-rate-limit',
+        interactionCount: interactionCountRef.current,
+        elapsedMs: Date.now() - startedAtRef.current,
+      },
       createdAt: new Date().toISOString(),
       source: 'top-cost-quiz',
     };
     const previous = JSON.parse(localStorage.getItem(storageKey) || '[]') as unknown[];
     localStorage.setItem(storageKey, JSON.stringify([payload, ...previous].slice(0, 20)));
+    writeSpamGuard({
+      phoneDigits,
+      createdAt: Date.now(),
+      interactionCount: interactionCountRef.current,
+    });
     setSubmitted(true);
     setError('');
   };
@@ -350,9 +487,13 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
                         Год выпуска
                         <input
                           value={form.year}
-                          onChange={(event) => updateField('year', event.target.value)}
+                          onChange={(event) => updateField('year', sanitizeCarYear(event.target.value))}
                           placeholder="Например, 2021"
                           inputMode="numeric"
+                          maxLength={4}
+                          min={minCarYear}
+                          max={maxCarYear}
+                          pattern="[0-9]{4}"
                         />
                       </label>
                     </div>
@@ -412,7 +553,8 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
                     const choice = form.zones[zone.id];
                     const packageRow =
                       priceRows.find((row) => row.id === choice.packageId) || packageOptions[0];
-                    const zonePrice = packageRow.priceValue;
+                    const installPrice = getInstallAddonPrice(choice.install);
+                    const zonePrice = packageRow.priceValue + installPrice;
 
                     return (
                       <article
@@ -460,7 +602,7 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
                                     className={choice.install === item ? 'is-selected' : ''}
                                     onClick={() => updateZone(zone.id, 'install', item)}
                                   >
-                                    {item}
+                                    {getInstallOptionLabel(item)}
                                   </button>
                                 ))}
                               </div>
@@ -482,7 +624,9 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
                       <li key={zone.id}>
                         <span>{zone.label}</span>
                         <b>
-                          {zone.packageRow.name}, {zone.install} · {formatRub(zone.price)}
+                          {zone.packageRow.name}, {zone.install}
+                          {zone.installPrice > 0 ? ` + ${formatRub(zone.installPrice)}` : ''} ·{' '}
+                          {formatRub(zone.price)}
                         </b>
                       </li>
                     ))}
@@ -520,6 +664,15 @@ export function CostQuiz({ isOpen }: CostQuizProps) {
                         maxLength={18}
                         pattern="\\+7 \\([0-9]{3}\\) [0-9]{3}-[0-9]{2}-[0-9]{2}"
                         aria-invalid={Boolean(error && step === 4)}
+                      />
+                    </label>
+                    <label className="spam-field" aria-hidden="true">
+                      Сайт
+                      <input
+                        tabIndex={-1}
+                        autoComplete="off"
+                        value={form.website}
+                        onChange={(event) => updateField('website', event.target.value)}
                       />
                     </label>
                   </div>
